@@ -12,10 +12,11 @@ import time
 from pathlib import Path
 
 from . import __version__
+from .drivers import DRIVERS
 from .config import Config, check_tz, load_config
 
 # flag dest -> Config field
-OVERRIDES = {
+OVERRIDES = {"i2c_driver": "i2c_driver", 
     "out": "out_dir", "tz": "tz", "timeout": "group_timeout_s",
     "hb_timeout": "heartbeat_timeout_s", "sample_deadline_ms": "sample_deadline_ms",
     "max_mb": "max_file_mb", "history": "history", "plot_points": "plot_points",
@@ -61,8 +62,11 @@ def build_parser() -> argparse.ArgumentParser:
                         help="log every heartbeat write and register read-back")
     common.add_argument("--sense-resistor-mohm", type=float)
     common.add_argument("--target", action="append", metavar="BUS:ADDR",
-                        help="MAX17332 to read, e.g. 1:0x36 (repeat for a second battery, max 2); "
-                             "'auto' uses the BMS found by a scan")
+                        help="BMS to read, e.g. 1:0x36 (repeat once per battery); "
+                             "'auto' uses every BMS found by a scan")
+    common.add_argument("--driver", dest="i2c_driver", choices=sorted(DRIVERS),
+                        help="BMS driver for the targets (default max17332; 'sim' = simulated "
+                             "batteries, no hardware: one per --target)")
     common.add_argument("--i2c-slow-every", type=int, help="read averages/capacity/protection every N I2C samples (0 = never)")
     common.add_argument("--i2c-keepalive", type=float, help="repeat an unchanged I2C reading every N s (0 = every sample)")
     common.add_argument("--flush-interval", type=float, help="database commit interval, s")
@@ -212,10 +216,7 @@ def apply_targets(a, cfg) -> int | None:
             if not found:
                 print("error: --target auto found no MAX17332 on any bus (try `logmon scan`)", file=sys.stderr)
                 return 2
-            if len(found) > 2:
-                print(f"warning: {len(found)} BMS found; using the first 2 "
-                      f"({format_targets(found[:2])}); choose others with --target", file=sys.stderr)
-            targets = found[:2]
+            targets = found
         else:
             targets = parse_targets(",".join(given))
     except ValueError as exc:
@@ -265,25 +266,24 @@ def cmd_check(a) -> int:
     bad = apply_targets(a, cfg)
     if bad is not None:
         return bad
+    from . import drivers
     from .i2c_source import resolve_targets
-    from .max17332 import LinuxI2CBus, Max17332
     rows, failed = [], False
     try:
         targets = resolve_targets(cfg)
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    for bus_no, address in targets:
+    for number, (bus_no, address) in enumerate(targets, 1):
         try:
-            bus = LinuxI2CBus(bus_no, address, cfg.i2c_timeout_s)
+            gauge = drivers.make(cfg.i2c_driver, cfg, bus_no, address, number)
             try:
-                row = Max17332(bus, sense_resistor_mohm=cfg.i2c_sense_resistor_mohm,
-                               retries=cfg.i2c_retries).sample(cfg.i2c_raw, slow=True)
+                row = {"probe": gauge.probe(), **gauge.sample(cfg.i2c_raw, slow=True)}
             finally:
-                bus.close()
+                gauge.close()
             rows.append({"bus": bus_no, "address": f"0x{address:02x}", **row})
         except (OSError, ValueError) as exc:
-            print(f"error: MAX17332 check failed on bus {bus_no} 0x{address:02x}: {exc}", file=sys.stderr)
+            print(f"error: {cfg.i2c_driver} check failed on bus {bus_no} 0x{address:02x}: {exc}", file=sys.stderr)
             failed = True
     if rows:
         print(json.dumps(rows[0] if len(rows) == 1 else rows, indent=2, sort_keys=True))

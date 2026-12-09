@@ -42,6 +42,19 @@ def decide(mode: str, caps, full, start_mah: float, stop_mah: float) -> tuple[st
     return LAGGING, [i == target for i in range(2)]
 
 
+def check_balancer_group(group) -> None:
+    """Balanced charging is defined for exactly two batteries whose drivers can
+    switch charging and read capacity quickly. Raise before anything starts."""
+    from .drivers import CHARGE_HEARTBEAT, FAST_CAPACITY, supports
+    n = len(group.sources)
+    if n != 2:
+        raise RuntimeError(f"Balanced charging works with exactly two batteries (this session has {n})")
+    for k, src in enumerate(group.sources, 1):
+        gauge = getattr(src, "gauge", None)
+        if not (supports(gauge, CHARGE_HEARTBEAT) and supports(gauge, FAST_CAPACITY)):
+            raise RuntimeError(f"Balanced charging: battery {k} ({getattr(src, 'chip', '?')}) cannot switch charging")
+
+
 class ChargeBalancer:
     def __init__(self, cfg, group, log=print, clock=time.monotonic):
         self.cfg, self.group, self.log, self.clock = cfg, group, log, clock

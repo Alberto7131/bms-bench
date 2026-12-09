@@ -16,7 +16,10 @@ import time
 from collections import deque
 from datetime import datetime
 
-from .max17332 import I2CError, LinuxI2CBus, Max17332
+from . import drivers
+from .batteries import SOFT_LIMIT, device_number
+from .drivers import CHARGE_HEARTBEAT, FAST_CAPACITY, HOST_CONTROL, SHIP_MODE, UnsupportedControl
+from .max17332 import I2CError
 
 DATA_KIND = "i2c"
 EVENT_KIND = "i2c_event"
@@ -25,12 +28,12 @@ _VALUE_KEYS = ("voltage_v", "current_a", "temperature_c", "soc_pct",
                "rep_cap_mah", "full_cap_mah", "fault_flags", "hprot_cfg2", "comm_stat", "nprot_cfg")
 
 
-MAX_DEVICES = 2                     # batteries monitored at the same time
+GUI_MAX_DEVICES = 2                 # the dashboard shows two battery cards until Phase 2; the core has no limit
 HEARTBEAT_RETRY_FAILURES = 1        # keep the heartbeat on schedule through one failed transaction
 
 
 def parse_targets(text: str) -> list[tuple[int, int]]:
-    """'1:0x36,3:0x36' -> [(1, 0x36), (3, 0x36)]. At most MAX_DEVICES, no duplicates."""
+    """'1:0x36,3:0x36' -> [(1, 0x36), (3, 0x36)]. Any number, no duplicates."""
     out = []
     for part in (text or "").split(","):
         part = part.strip()
@@ -46,8 +49,6 @@ def parse_targets(text: str) -> list[tuple[int, int]]:
         if target in out:
             raise ValueError(f"I2C target {part!r} is listed twice")
         out.append(target)
-    if len(out) > MAX_DEVICES:
-        raise ValueError(f"at most {MAX_DEVICES} batteries can be monitored at once (got {len(out)})")
     return out
 
 
@@ -123,10 +124,9 @@ class I2CSource:
         self.address = cfg.i2c_address if address is None else address
         self.device = device
         self.on_sample = on_sample
-        if gauge is None:
-            bus = LinuxI2CBus(self.bus_no, self.address, cfg.i2c_timeout_s)
-            gauge = Max17332(bus, sense_resistor_mohm=cfg.i2c_sense_resistor_mohm,
-                             retries=cfg.i2c_retries)        # notices drained by _run
+        if gauge is None:                    # notices drained by _run
+            gauge = drivers.make(getattr(cfg, "i2c_driver", "max17332") or "max17332", cfg,
+                                 self.bus_no, self.address, device_number(device) or 1)
         self.gauge = gauge
         self.stop_evt = threading.Event()
         self.thread = threading.Thread(target=self._run, name="logmon-i2c", daemon=True)
@@ -180,7 +180,7 @@ class I2CSource:
         self._flush_repeat()
         try:
             with self.io_lock:
-                self.gauge.bus.close()
+                drivers.close(self.gauge)
         except Exception:
             pass
 
@@ -242,6 +242,7 @@ class I2CSource:
                 raise RuntimeError("I2C source is suspended")
             if host is None:
                 return self._heartbeat_command(bool(allowed))
+            self._require(HOST_CONTROL, "host control")
             # Keep the heartbeat stopped if a partially applied command fails.
             self.charge_enabled = False
             self._heartbeat_off_at = time.monotonic()
@@ -253,7 +254,7 @@ class I2CSource:
             with self.lock:
                 self.charge_control = dict(result)
             self._heartbeat_suppressed_logged = False
-        self.sink.record("i2c_control", {"v": 1, "source": "max17332_i2c",
+        self.sink.record("i2c_control", {"v": 1, "source": self.source_name,
                          "device": self.device, "bus": self.bus_no,
                          "address": f"0x{self.address:02X}",
                          "control": ("host_control" if host is True else "host_control_off"
@@ -269,6 +270,7 @@ class I2CSource:
         The heartbeat controls charging only when nPackCfg.ParEn=1. Otherwise
         the result says `effective: False` with a warning: OFF then does NOT
         block charging. No register is verified, so write_verified is False."""
+        self._require(CHARGE_HEARTBEAT, "charge control")
         if allowed:
             self.gauge.send_charge_heartbeat(self.cfg.i2c_heartbeat_trace)
             self._last_charge_heartbeat = time.monotonic()
@@ -284,7 +286,7 @@ class I2CSource:
             result["warning"] = (f"{self.device}: ParEn (parallel mode) is {state}, so the heartbeat "
                                  + ("does not block charging; the BMS still controls it"
                                     if not allowed else "does not control charging"))
-        self.sink.record("i2c_control", {"v": 1, "source": "max17332_i2c",
+        self.sink.record("i2c_control", {"v": 1, "source": self.source_name,
                          "device": self.device, "bus": self.bus_no,
                          "address": f"0x{self.address:02X}", "control": "heartbeat",
                          "allowed": allowed, **result}, datetime.now(self.sink.tz))
@@ -295,6 +297,7 @@ class I2CSource:
         """Send Config.SHIP once, then permanently suspend this source."""
         if self.ship_requested:
             raise RuntimeError("ship mode was already requested for this battery")
+        self._require(SHIP_MODE, "ship mode")
         previous_charge = self.charge_enabled
         with self.io_lock:
             self.charge_enabled = False       # no heartbeat after the command
@@ -312,7 +315,7 @@ class I2CSource:
                 self.state = "ship_pending"
                 self.ship_result = dict(result)
         wall = datetime.now(self.sink.tz)
-        self.sink.record("i2c_control", {"v": 1, "source": "max17332_i2c",
+        self.sink.record("i2c_control", {"v": 1, "source": self.source_name,
                                          **self._id(), "control": "ship_mode",
                                          "requested": True, **result,
                                          "ts": wall.isoformat(timespec="milliseconds")}, wall)
@@ -330,7 +333,7 @@ class I2CSource:
                 self.state = "ship_pending"
                 self.ship_result = {"error": str(error), "write_verified": False}
         wall = datetime.now(self.sink.tz)
-        self.sink.record("i2c_control", {"v": 1, "source": "max17332_i2c",
+        self.sink.record("i2c_control", {"v": 1, "source": self.source_name,
                                          **self._id(), "control": "ship_mode",
                                          "requested": True, "write_verified": False,
                                          "error": str(error),
@@ -339,10 +342,23 @@ class I2CSource:
 
     # ---- internals ---------------------------------------------------------
     def _event(self, event: str, wall, **detail):
-        self.sink.record(EVENT_KIND, {"v": 1, "source": "max17332_i2c", "event": event,
+        self.sink.record(EVENT_KIND, {"v": 1, "source": self.source_name, "event": event,
                                       "state": self.state, "failures": self.failures, **self._id(),
                                       "ts": wall.isoformat(timespec="milliseconds"), **detail}, wall)
         self.sink.flush(True)                  # state changes are written immediately
+
+    def _require(self, capability: str, what: str) -> None:
+        """Refuse a control the driver does not declare, before anything changes."""
+        if not drivers.supports(self.gauge, capability):
+            raise UnsupportedControl(f"{self.device} ({self.chip}): {what} is not supported by its driver")
+
+    @property
+    def chip(self) -> str:
+        return getattr(self.gauge, "chip", "MAX17332")
+
+    @property
+    def source_name(self) -> str:
+        return getattr(self.gauge, "source", "max17332_i2c")
 
     def _id(self) -> dict:
         return {"device": self.device, "bus": self.bus_no, "address": f"0x{self.address:02X}"}
@@ -381,7 +397,7 @@ class I2CSource:
             self.on_sample(row, wall, mono)
         if recovered:
             self._event("recovered", wall)
-            self._say("I2C: MAX17332 is responding again", force=True)
+            self._say(f"I2C: {self.chip} is responding again", force=True)
         key = tuple(row.get(k) for k in _VALUE_KEYS) + (tuple(row["quality"]),)
         keepalive = self.cfg.i2c_keepalive_s
         if "rsense_mohm" not in row and key == self._last_key and keepalive > 0 and mono - self._last_store < keepalive:
@@ -483,7 +499,8 @@ class I2CSource:
                             self._last_charge_heartbeat = time.monotonic()
                 except Exception as exc:              # a source must never kill the session
                     self._on_failure(exc)
-            elif self.charge_enabled is not True and not self._heartbeat_suppressed_logged:
+            elif (self.charge_enabled is not True and not self._heartbeat_suppressed_logged
+                  and drivers.supports(self.gauge, CHARGE_HEARTBEAT)):
                 self._say("charge heartbeat suppressed (Allow charging is OFF)", force=True)
                 self._heartbeat_suppressed_logged = True
             if sample_due:
@@ -494,7 +511,7 @@ class I2CSource:
                         slow = every > 0 and self._cycle % every == 0
                         self._cycle += 1
                         self._on_success(self.gauge.sample(self.cfg.i2c_raw, slow=slow))
-                        if self.fast_cap and not slow:
+                        if self.fast_cap and not slow and drivers.supports(self.gauge, FAST_CAPACITY):
                             cap = self.gauge.read_rep_cap_mah()
                             if cap is not None:
                                 with self.lock:
@@ -519,11 +536,15 @@ class I2CSource:
 
 
 class I2CGroup:
-    """Up to MAX_DEVICES gauges sampled independently; one failing never stops the other."""
+    """Any number of gauges sampled independently; one failing never stops the others.
+
+    Battery n (1-based, in target order) is device "bat{n}"."""
 
     def __init__(self, cfg, sink, targets, log=print, on_sample=None):
-        if not 1 <= len(targets) <= MAX_DEVICES:
-            raise ValueError(f"choose 1 to {MAX_DEVICES} I2C devices")
+        if not targets:
+            raise ValueError("choose at least one I2C device")
+        if len(targets) > SOFT_LIMIT:
+            log(f"I2C: {len(targets)} batteries; above {SOFT_LIMIT} charts and storage grow large")
         seq = SeqCounter(resume_seq(sink))
         self.sources = [I2CSource(cfg, sink, log=log, bus=b, address=a, device=f"bat{i + 1}", seq=seq)
                         for i, (b, a) in enumerate(targets)]
@@ -540,24 +561,24 @@ class I2CGroup:
         for src in self.sources:
             src.stop(timeout)
 
-    def enable_host_control(self, battery: int) -> dict:
-        if battery not in (1, 2) or battery > len(self.sources):
+    def _check(self, battery: int) -> None:
+        if not isinstance(battery, int) or not 1 <= battery <= len(self.sources):
             raise ValueError(f"battery {battery} is not connected over I2C")
+
+    def enable_host_control(self, battery: int) -> dict:
+        self._check(battery)
         return self.sources[battery - 1].enable_host_control()
 
     def disable_host_control(self, battery: int) -> dict:
-        if battery not in (1, 2) or battery > len(self.sources):
-            raise ValueError(f"battery {battery} is not connected over I2C")
+        self._check(battery)
         return self.sources[battery - 1].disable_host_control()
 
     def set_charge_allowed(self, battery: int, allowed: bool) -> dict:
-        if battery not in (1, 2) or battery > len(self.sources):
-            raise ValueError(f"battery {battery} is not connected over I2C")
+        self._check(battery)
         return self.sources[battery - 1].set_charge_allowed(allowed)
 
     def enter_ship_mode(self, battery: int) -> dict:
-        if battery not in (1, 2) or battery > len(self.sources):
-            raise ValueError(f"battery {battery} is not connected over I2C")
+        self._check(battery)
         return self.sources[battery - 1].enter_ship_mode()
 
     def enter_ship_mode_all(self) -> dict:
@@ -568,6 +589,9 @@ class I2CGroup:
         allowed to read or send a charge heartbeat.
         """
         results, errors, audit_errors = {}, {}, {}
+        unable = [f"{s.device} ({s.chip})" for s in self.sources if not drivers.supports(s.gauge, SHIP_MODE)]
+        if unable:                          # refuse before any battery is commanded
+            raise UnsupportedControl("ship mode is not supported by " + ", ".join(unable))
         with ExitStack() as locks:
             for source in self.sources:
                 locks.enter_context(source.io_lock)
@@ -593,7 +617,7 @@ class I2CGroup:
             finally:
                 for source in self.sources:
                     try:
-                        source.gauge.bus.close()
+                        drivers.close(source.gauge)
                     except Exception as exc:
                         errors.setdefault(source.device, f"close failed: {exc}")
         # Disk errors must never interrupt commands or restore communication.

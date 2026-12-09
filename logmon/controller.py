@@ -13,7 +13,8 @@ from functools import wraps
 from pathlib import Path
 
 from . import runs
-from .balancer import ChargeBalancer
+from .balancer import ChargeBalancer, check_balancer_group
+from .drivers import CHARGE_HEARTBEAT, supports
 from .config import Config
 from .engine import Engine
 from .i2c_source import I2CGroup, resolve_targets
@@ -163,11 +164,15 @@ class Controller:
             raise RuntimeError("I2C is not connected")
         if on:
             if self.balancer is None:
+                check_balancer_group(self.i2c)
                 self.balancer = ChargeBalancer(self.cfg, self.i2c).start()
             return self.balancer.status()
         self._stop_balancer()
         errors, warnings = [], []
-        for n in range(1, len(self.i2c.sources) + 1):
+        for n, src in enumerate(self.i2c.sources, 1):
+            if not supports(getattr(src, "gauge", None), CHARGE_HEARTBEAT):   # read-only driver
+                warnings.append(f"battery {n} ({getattr(src, 'chip', '?')}): charging is not controlled by its driver")
+                continue
             try:
                 result = self.i2c.set_charge_allowed(n, False)
             except Exception as exc:

@@ -85,7 +85,7 @@ it was read and is not valid.
 | Field | Type | Unit | Present |
 |---|---|---|---|
 | `v` | int | - | always (schema version, 1) |
-| `device` | text | - | always; `bat1` or `bat2`: which monitored BMS (up to 2). Order = order of `--target`, or lowest bus/address first in the GUI |
+| `device` | text | - | always; `bat1` ... `batN`: which monitored BMS (no fixed limit). Order = order of `--target`, or lowest bus/address first in the GUI |
 | `bus`, `address` | int, text | - | always; Linux bus number and 7-bit address (`"0x36"`) of that device |
 | `seq` | int | - | always; 1, 2, 3... **shared by all devices** in the session, continues after a resume; only stored rows are numbered |
 | `ts` | text | - | always; Pi-local ISO 8601 with offset, ms (same instant as `received_at`) |

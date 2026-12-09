@@ -81,14 +81,33 @@ numbers, but it can never change a battery's protection settings.
 
 | Phase | Work | Done when |
 | --- | --- | --- |
-| 0 | **Public release of today's LogMon as BMS Bench** (MAX17332, 2 batteries): README, licence, roadmap | Repo public on the owner's OK |
-| 1 | **N batteries in the core:** remove the fixed b1/b2 layout from sources, storage and analysis; driver interface (probe, read, capabilities, optional controls); MAX17332 moved behind it; old sessions still open | All existing tests pass; new tests with 1, 3 and 20 simulated batteries |
+| 0 | **Public release of today's LogMon as BMS Bench** (MAX17332, 2 batteries): README, licence, roadmap | Repo public on the owner's OK. **Done 8 Dec 2026** |
+| 1 | **N batteries in the core:** remove the fixed b1/b2 layout from sources, storage and analysis; driver interface (probe, read, capabilities, optional controls); MAX17332 moved behind it; old sessions still open | All existing tests pass; new tests with 1, 3 and 20 simulated batteries. **Done 9 Dec 2026** (see below) |
 | 2 | **GUI for N batteries:** the three layouts, names, pack grouping, alerts-first | Screenshots at 2, 8 and 30 batteries |
 | 3 | **Profiles:** schema, generic read-only register driver, "+ Add BMS" with validation and probe; nPM1300 built-in | A profile for a second chip works on real hardware |
 | 4 | **AI prompt kit:** `docs/bms-profile-prompt.md`, examples, contribution guide | A profile generated from a datasheet passes validation and the probe |
 | 5 | **Scale:** several buses, TCA9548A multiplexer, bus-time scheduler and warnings | 16 batteries on one Pi measured |
 | 6 | **Other connections:** SMBus/SBS first, then CAN, RS-485 | One pack per connection type tested |
 | 7 | **v1.0:** install package (pip/pipx or .deb), CI on GitHub, screenshots, docs | Tagged release |
+
+### Phase 1 result (9 Dec 2026)
+
+- Battery n is `b{n}_` in sample rows and `bat{n}` as a device (`logmon/batteries.py`); no upper limit, a
+  warning above 64. The storage format did not change: old sessions open as before.
+- Driver interface in `logmon/drivers/` ([`docs/DRIVERS.md`](DRIVERS.md)): MAX17332 is the first driver,
+  `sim` the second (simulated, read-only). Controls are refused before anything is written when a driver
+  does not declare them; "ship all" is refused up front if any battery cannot do it.
+- Analysis with more than two batteries: imbalance = highest minus lowest; balance reports each battery's
+  share; the cross-current check finds any charging/discharging pair.
+- **Proof:** the analysis output of six recorded sessions (UART, BLE bridge, I²C) and the demo log is
+  byte-identical before and after; 157 tests pass, including 1/3/20 simulated batteries recorded through the
+  real I²C group and reopened like the app does.
+- **Still two batteries:** the dashboard and GUI target picker (Phase 2), the UART/BLE firmware formats
+  (they carry two), and balanced charging (defined for a pair; refused otherwise).
+- **Found for Phase 5:** each battery reading publishes a row with every battery, so rows per second =
+  batteries x sample rate. The bus scheduler should group readings into one row per cycle.
+- Not run on real gauges yet: the MAX17332 write paths are unchanged, but the next hardware session should
+  re-check host control, the heartbeat and ship mode.
 
 ## 6. Open questions
 

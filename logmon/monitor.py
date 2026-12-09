@@ -511,7 +511,8 @@ def preflight(cfg, mode: str, port: str | None) -> int | None:
             print("error: I2C monitoring needs session files (drop --no-files)", file=sys.stderr)
             return 2
         try:
-            problem = check_i2c_access(cfg)
+            from .drivers import HARDWARE
+            problem = check_i2c_access(cfg) if cfg.i2c_driver in HARDWARE else None
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2

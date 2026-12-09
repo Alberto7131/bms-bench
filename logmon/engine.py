@@ -877,7 +877,7 @@ class Engine:
                       "utc_iso": wall.isoformat(timespec="milliseconds"),
                       "local_time": wall.isoformat(timespec="milliseconds"),
                       "charger_present": None, "failed_reads": None,
-                      "source": "max17332_i2c"}
+                      "source": row.get("source") or "max17332_i2c"}
             charger_rows = [r for d, r in self._i2c_latest.items()
                             if fresh.get(d) and r.get("charger_present") is not None]
             if charger_rows:

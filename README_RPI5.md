@@ -130,8 +130,9 @@ python3 -m logmon devices
 python3 -m logmon scan                              # addresses that answer; * marks a MAX17332 BMS
 python3 -m logmon check --bus 1                    # one read-only probe, prints all registers
 python3 -m logmon monitor --mode i2c --bus 1
-python3 -m logmon monitor --mode i2c --target auto                 # use the BMS found by a scan (max 2)
-python3 -m logmon monitor --mode i2c --target 1:0x36 --target 3:0x36   # two batteries
+python3 -m logmon monitor --mode i2c --target auto                 # use every BMS found by a scan
+python3 -m logmon monitor --mode i2c --target 1:0x36 --target 3:0x36   # two batteries (repeat for more)
+python3 -m logmon monitor --mode i2c --driver sim --target 1:0x08 --target 1:0x09 --target 1:0x0a   # 3 simulated
 python3 -m logmon monitor --mode both --port /dev/ttyACM0 --bus 1
 ```
 
@@ -140,7 +141,8 @@ python3 -m logmon monitor --mode both --port /dev/ttyACM0 --bus 1
   `0x36,0x76,0x32,0x72`) and reports the matching I2CSid. Options: `--bus N`, `--bms-only`, `--json`,
   `--require-bms` (exit 3 if none).
   In the GUI, **Scan** fills a drop-down with only the BMS that answered; tick up to 2 (a third is
-  disabled until you untick one), then Connect. Each battery is logged as `bat1`/`bat2` with its bus and address.
+  disabled until you untick one; more batteries in the GUI come in Phase 2), then Connect. Each battery is
+  logged as `bat1`, `bat2`, ... `batN` (in target order) with its bus and address.
 - The monitor uses the MAX17332 register map (not MAX1726x). It accepts all four primary addresses
   (`0x36`, `0x76`, `0x32`, `0x72`) and automatically selects the corresponding secondary address
   (`0x0B`, `0x4B`, `0x0F`, `0x4F`) for high-register reads. Normal sampling is read-only. The GUI also exposes

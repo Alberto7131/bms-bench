@@ -19,7 +19,7 @@ from ..analysis.predict import choose_capacity, eta, soc_forecast
 from ..analysis.report import build_report, render_html, render_json, render_text, science
 from ..analysis.summary import TIPS, compare, range_summary
 from ..config import Config, get_tz, load_config
-from ..i2c_source import MAX_DEVICES, format_targets, other_bus_users
+from ..i2c_source import GUI_MAX_DEVICES as MAX_DEVICES, format_targets, other_bus_users
 from ..controller import Controller
 from ..fmt import NULL, dur, num, signed, uptime
 from .. import ble

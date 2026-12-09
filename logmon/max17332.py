@@ -22,6 +22,9 @@ import time
 from collections import deque
 from dataclasses import dataclass
 
+from .drivers.base import (CHARGE_HEARTBEAT, FAST_CAPACITY, HOST_CONTROL, READ, SHIP_MODE,
+                           BatteryDriver)
+
 I2C_RETRIES = 0x0701
 I2C_TIMEOUT = 0x0702            # argument in units of 10 ms
 I2C_RDWR = 0x0707
@@ -271,8 +274,14 @@ def status_alerts(raw: int) -> list[str]:
             if raw & (1 << bit) and name not in ("POR", "dSOCi", "AllowChgB")]
 
 
-class Max17332:
-    """Read the measurement profile with bounded retries."""
+class Max17332(BatteryDriver):
+    """Read the measurement profile with bounded retries.
+
+    The built-in driver for the MAX17332 (see drivers/base.py). Its write paths
+    (host control, heartbeat, ship mode) are the only ones tested on hardware
+    and refuse to run unless DevName identified the part."""
+    name, chip, source = "max17332", "MAX17332", "max17332_i2c"
+    capabilities = frozenset({READ, HOST_CONTROL, CHARGE_HEARTBEAT, SHIP_MODE, FAST_CAPACITY})
 
     def __init__(self, bus: LinuxI2CBus, sense_resistor_mohm: float = 10.0, retries: int = 2,
                  log=None):
@@ -290,6 +299,16 @@ class Max17332:
         # Safety notices (rejected RSense, refused heartbeat, ...) for the
         # owner to persist; bounded.
         self.notices: deque[str] = deque(maxlen=20)
+
+    def probe(self) -> dict:
+        """Read DevName (and the programmed sense resistor) once."""
+        if self.device_ok is None:
+            self._identify([])
+        return {"ok": self.device_ok, "chip": self.chip, "rsense_mohm": self.rsense_mohm,
+                "detail": "DevName matches" if self.device_ok else "DevName does not match a MAX17332"}
+
+    def close(self) -> None:
+        self.bus.close()
 
     def _notice(self, text: str) -> None:
         self.notices.append(text)

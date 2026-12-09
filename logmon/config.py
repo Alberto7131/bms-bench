@@ -67,7 +67,8 @@ class Config:
     # stay configurable until the exact BMS board/datasheet is confirmed.
     i2c_bus: int = 1
     i2c_address: int = 0x36
-    i2c_targets: str = ""                # "BUS:ADDR,BUS:ADDR" (max 2 batteries); empty = i2c_bus/i2c_address
+    i2c_targets: str = ""                # "BUS:ADDR,BUS:ADDR,..." one per battery; empty = i2c_bus/i2c_address
+    i2c_driver: str = "max17332"         # BMS driver for every target (logmon.drivers.DRIVERS); "sim" = simulated
     i2c_interval_s: float = 1.0
     i2c_heartbeat_s: float = 0.5       # MAX17332 AllowChgB heartbeat; below its 1.4 s timeout
     i2c_heartbeat_trace: bool = False  # persist each heartbeat write/read-back transaction

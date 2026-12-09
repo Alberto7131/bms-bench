@@ -6,9 +6,11 @@ An open-source battery monitor for the Raspberry Pi (formerly LogMon). BMS Bench
 live cards, history charts, operating events, energy summaries and alerts. It records sessions to disk so that
 long tests can be reviewed and replayed later.
 
-**Status:** v2. Works today with the **Analog Devices MAX17332** over I²C (two batteries), and with an
-nRF54L15 device streaming telemetry over UART or Bluetooth LE. Support for **any I²C BMS chip** and **any number
-of batteries** is planned: see [`docs/ROADMAP.md`](docs/ROADMAP.md).
+**Status:** v2. Works today with the **Analog Devices MAX17332** over I²C, and with an nRF54L15 device
+streaming telemetry over UART or Bluetooth LE (two batteries). The recorder and analysis handle **any number
+of batteries** (Phase 1, from the command line; the dashboard still shows two until Phase 2), and
+`--driver sim` runs simulated batteries with no hardware. Support for **any I²C BMS chip** is planned:
+see [`docs/ROADMAP.md`](docs/ROADMAP.md) and [`docs/DRIVERS.md`](docs/DRIVERS.md).
 
 ![History: two cells through discharge, rest and CC-CV charge](docs/images/dark-history.png)
 
