@@ -465,8 +465,11 @@ def cmd_report(a) -> int:
     return 0
 
 
+TESTS_DIR = Path(__file__).resolve().parents[1] / "tests"   # repo/tests next to repo/logmon; absent in a pipx install
+
+
 def cmd_test(_a) -> int:
-    tests = Path(__file__).resolve().parents[2] / "tests"
+    tests = TESTS_DIR
     if not tests.is_dir():
         print("tests are not bundled with this build", file=sys.stderr)
         return 2
