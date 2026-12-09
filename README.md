@@ -43,6 +43,18 @@ python3 -m venv .venv
 .venv/bin/python -m logmon gui --replay demo.log
 ```
 
+### Install the CLI with pipx
+
+On Linux, install the command in an isolated environment with pipx.
+
+```sh
+pipx install 'git+https://github.com/jizzzzz/bms-bench.git'
+logmon --version
+logmon --help
+```
+
+Use `logmon gui` to open the desktop monitor.
+
 Full setup, I²C wiring and connection options: [`README_RPI5.md`](README_RPI5.md).
 Register notes for the MAX17332: [`docs/MAX17332_REGISTERS.md`](docs/MAX17332_REGISTERS.md).
 

@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bms-bench"
+dynamic = ["version"]
+description = "Desktop monitor and analysis workbench for battery-management telemetry"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = [
+    "numpy>=2.0",
+    "pyserial>=3.5,<4",
+    "PySide6>=6.8",
+    "pyqtgraph>=0.13.7",
+    "tzdata>=2024.1",
+    "bleak>=0.22",
+]
+
+[project.scripts]
+logmon = "logmon.cli:main"
+
+[project.urls]
+Repository = "https://github.com/jizzzzz/bms-bench"
+
+[tool.setuptools.dynamic]
+version = {attr = "logmon.__version__"}
+
+[tool.setuptools.packages.find]
+include = ["logmon*"]
