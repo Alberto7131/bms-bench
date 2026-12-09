@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
+from ..batteries import prefix, view_ids
 from .energy import split_area_vec
 from .stats import mask_runs
 
@@ -126,21 +127,35 @@ def charger_events(t, charger, gap: float, persistence_s: float,
 def cross_events(t, i1, i2, charger, gap: float, deadband: float, persistence_s: float,
                  open_after: float | None = None) -> list[Event]:
     """Opposing currents between battery 1 and 2, classified by charger state."""
+    return cross_events_n(t, {1: i1, 2: i2}, charger, gap, deadband, persistence_s, open_after)
+
+
+def cross_events_n(t, currents: dict, charger, gap: float, deadband: float, persistence_s: float,
+                   open_after: float | None = None) -> list[Event]:
+    """Opposing currents among any number of batteries ({id: current}): at least one
+    charging while another discharges, classified by charger state. The donor is the
+    battery discharging hardest, the recipient the one charging hardest; a change of
+    either starts a new event. With two batteries this is the classic 1-vs-2 check."""
     t = np.asarray(t, dtype=np.float64)
-    i1 = np.asarray(i1, dtype=np.float64)
-    i2 = np.asarray(i2, dtype=np.float64)
+    ids = np.asarray(list(currents), dtype=np.int64)
+    if ids.size < 2:
+        return []
+    cur = np.vstack([np.asarray(currents[b], dtype=np.float64) for b in currents])
     c = np.asarray(charger)
-    ok = np.isfinite(i1) & np.isfinite(i2)
-    s1, s2 = _state(np.where(ok, i1, 0), deadband), _state(np.where(ok, i2, 0), deadband)
-    opp = ok & (((s1 == 1) & (s2 == -1)) | ((s1 == -1) & (s2 == 1)))
+    ok = np.isfinite(cur)
+    st = np.where(ok, _state(np.where(ok, cur, 0), deadband), 0)
+    opp = (st == 1).any(axis=0) & (st == -1).any(axis=0)
     idx = np.flatnonzero(opp)
     if idx.size == 0:
         return []
     kind = np.where(c[idx] == 0, 0, np.where(c[idx] == 1, 1, 2))
-    donor = np.where(s1[idx] == -1, 1, 2)
+    sub = cur[:, idx]
+    donor = ids[np.argmin(np.where(st[:, idx] == -1, sub, np.inf), axis=0)]
+    recipient = ids[np.argmax(np.where(st[:, idx] == 1, sub, -np.inf), axis=0)]
     tt = t[idx]
     brk = np.ones(idx.size, dtype=bool)
-    brk[1:] = (np.diff(tt) > gap) | (kind[1:] != kind[:-1]) | (donor[1:] != donor[:-1])
+    brk[1:] = ((np.diff(tt) > gap) | (kind[1:] != kind[:-1]) | (donor[1:] != donor[:-1])
+               | (recipient[1:] != recipient[:-1]))
     starts = np.flatnonzero(brk)
     ends = np.append(starts[1:], idx.size) - 1
     names = ("cross_charge_suspected", "mixed_operation", "opposite_currents_unverified")
@@ -149,12 +164,12 @@ def cross_events(t, i1, i2, charger, gap: float, deadband: float, persistence_s:
         if tt[e] - tt[s] < persistence_s:
             continue
         k = names[int(kind[s])]
-        d = int(donor[s])
+        d, r = int(donor[s]), int(recipient[s])
         end = None if (open_after is not None and tt[e] >= open_after) else float(tt[e])
         k0 = int(idx[s])
         out.append(Event(k, None, float(tt[s]), end, int(e - s + 1),
                          start_gap_s=float(t[k0] - t[k0 - 1]) if k0 > 0 else None,
-                         detail={"donor": d, "recipient": 3 - d,
+                         detail={"donor": d, "recipient": r,
                                  "charger": ("absent", "present", "unknown")[int(kind[s])],
                                  "note": CROSS_NOTES[k]}))
     return out
@@ -168,13 +183,13 @@ def all_events(view, cfg, start: float | None = None, end: float | None = None,
     t = view.x[sl]
     G = effective_gap(view.x, cfg.max_gap_s) if gap is None else gap
     ev: list[Event] = []
-    for b in (1, 2):
-        i = view.col(f"b{b}_i")[sl]
+    currents = {}
+    for b in view_ids(view):
+        i = currents[b] = view.col(prefix(b) + "i")[sl]
         ev += operating_events(t, i, b, G, cfg.deadband_ma, cfg.persistence_s, open_after)
         ev += gap_events(t[np.isfinite(i)], b, cfg.gap_event_s)
     charger = np.asarray(view.cols["charger"][sl])
     ev += charger_events(t, charger, G, cfg.persistence_s, open_after)
-    ev += cross_events(t, view.col("b1_i")[sl], view.col("b2_i")[sl], charger, G,
-                       cfg.deadband_ma, cfg.persistence_s, open_after)
+    ev += cross_events_n(t, currents, charger, G, cfg.deadband_ma, cfg.persistence_s, open_after)
     ev.sort(key=lambda e: e.start, reverse=True)
     return ev

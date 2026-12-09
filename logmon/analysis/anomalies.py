@@ -9,7 +9,8 @@ from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
-from .battery import coulomb_soc
+from ..batteries import prefix, view_ids
+from .battery import coulomb_soc, spread
 from .energy import effective_gap
 from .stats import mask_runs
 
@@ -137,8 +138,9 @@ def find_all(view, cfg, capacity_mah: float | None = None) -> list[Finding]:
     G = effective_gap(t, cfg.max_gap_s)
     cap = capacity_mah or cfg.reference_capacity_mah
     out: list[Finding] = []
-    for b in (1, 2):
-        p = f"b{b}_"
+    ids = view_ids(view)
+    for b in ids:
+        p = prefix(b)
         v, i, temp, soc = view.col(p + "v"), view.col(p + "i"), view.col(p + "t"), view.col(p + "soc")
         out += spikes(t, v, G, b, "v", f"B{b} voltage", "mV", explain=i)
         out += spikes(t, i, G, b, "i", f"B{b} current", "mA", severity="info")
@@ -185,8 +187,12 @@ def find_all(view, cfg, capacity_mah: float | None = None) -> list[Finding]:
         out += threshold_runs(t, cc - soc, G, b, np.isfinite(drift) & (drift > 5.0), "gauge_drift",
                               "info", f"B{b} coulomb-counted SOC differs from the gauge by > 5 points",
                               cfg.persistence_s)
-    dv = view.col("b1_v") - view.col("b2_v")
-    dsoc = view.col("b1_soc") - view.col("b2_soc")
+    if ids == (1, 2):
+        dv = view.col("b1_v") - view.col("b2_v")
+        dsoc = view.col("b1_soc") - view.col("b2_soc")
+    else:                                   # highest minus lowest battery at each sample
+        dv = spread([view.col(prefix(b) + "v") for b in ids])
+        dsoc = spread([view.col(prefix(b) + "soc") for b in ids])
     out += threshold_runs(t, dv, G, None, np.isfinite(dv) & (np.abs(dv) > cfg.balance_dv_mv),
                           "imbalance_v", "warn", f"|ΔV| between batteries > {cfg.balance_dv_mv:g} mV",
                           cfg.persistence_s)

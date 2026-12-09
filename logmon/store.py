@@ -13,6 +13,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .batteries import DEFAULT_IDS, ids_in_keys, prefix, row_ids
+
 F32, F64, I8 = np.float32, np.float64, np.int8
 
 
@@ -47,6 +49,7 @@ class StoreView:
     boots: list          # boot ids; seg indexes this list
     skipped: int         # rows of the store not plottable in this mode
     version: int
+    batteries: tuple = ()  # battery ids with columns (always includes DEFAULT_IDS for samples)
 
     def __len__(self) -> int:
         return len(self.x)
@@ -75,7 +78,8 @@ class ColumnStore:
         self.lock = threading.Lock()
         self._n = 0
         size = min(1024, self.cap)
-        self._cols = {name: np.full(size, _null(dt), dtype=dt) for name, dt, _ in self.SPECS}
+        self.specs = list(self.SPECS)         # per instance: SampleStore adds battery columns
+        self._cols = {name: np.full(size, _null(dt), dtype=dt) for name, dt, _ in self.specs}
         self._boot = np.zeros(size, dtype=np.int32)
         self.boots: list = []
         self.version = 0
@@ -96,7 +100,7 @@ class ColumnStore:
             if self._n == len(self._boot):
                 self._make_room()
             k = self._n
-            for name, _dt, get in self.SPECS:
+            for name, _dt, get in self.specs:
                 v = get(row)
                 if v is not None:
                     self._cols[name][k] = v
@@ -115,7 +119,7 @@ class ColumnStore:
             count = max(int(self.cap * 0.75), 1)
             new, start = self.cap, self._n - count
             self.dropped += start
-        for name, dt, _ in self.SPECS:
+        for name, dt, _ in self.specs:
             a = np.full(new, _null(dt), dtype=dt)
             a[:count] = self._cols[name][start:start + count]
             self._cols[name] = a
@@ -175,15 +179,15 @@ class ColumnStore:
             x, seg = x[order], seg[order]
             c = {k: a[order] for k, a in c.items()}
         v = StoreView(mode, np.asarray(x, dtype=np.float64), seg, c, boots,
-                      n - len(x), version)
+                      n - len(x), version, ids_in_keys(cols))
         self._cache_key, self._cache = (version, mode, n), v
         return v
 
 
-def _battery_specs():
+def _battery_specs(ids=DEFAULT_IDS):
     specs = []
-    for b in (1, 2):
-        p = f"b{b}_"
+    for b in ids:
+        p = prefix(b)
         specs += [
             (p + "v", F32, lambda r, p=p: _f(r.get(p + "vcell_mv"))),
             (p + "soc", F32, lambda r, p=p: _f(r.get(p + "soc_pct"))),
@@ -210,7 +214,10 @@ def _battery_specs():
 
 
 class SampleStore(ColumnStore):
-    """One row per committed five-record sample group (Engine._commit row)."""
+    """One row per committed sample (Engine._commit / ingest_i2c / load rows).
+
+    Batteries 1 and 2 always have columns. Any other battery gets its columns
+    the first time a row carries ``b{n}_available``; earlier rows read null."""
     SPECS = tuple([
         ("utc_s", F64, lambda r: _scaled(r.get("utc_ms"), 1000.0)),
         ("uptime_s", F64, lambda r: _scaled(r.get("uptime_ms"), 1000.0)),
@@ -218,6 +225,30 @@ class SampleStore(ColumnStore):
         ("charger", I8, lambda r: _flag(r.get("charger_present"))),
         ("failed_reads", F32, lambda r: _f(r.get("failed_reads"))),
     ] + _battery_specs())
+
+    def __init__(self, cap: int):
+        super().__init__(cap)
+        self.batteries: tuple[int, ...] = tuple(DEFAULT_IDS)
+
+    def _prepare(self, row: dict) -> dict:
+        known = self.batteries
+        new = [n for n in row_ids(row) if n not in known]
+        if new:
+            self.add_batteries(new)
+        return row
+
+    def add_batteries(self, ids) -> None:
+        """Columns for more batteries; existing rows read null in them."""
+        with self.lock:
+            add = sorted(set(int(b) for b in ids) - set(self.batteries))
+            if not add:
+                return
+            size = len(self._boot)
+            for name, dt, get in _battery_specs(add):
+                self._cols[name] = np.full(size, _null(dt), dtype=dt)
+                self.specs.append((name, dt, get))
+            self.batteries = tuple(sorted(self.batteries + tuple(add)))
+            self.version += 1
 
 
 class HealthStore(ColumnStore):

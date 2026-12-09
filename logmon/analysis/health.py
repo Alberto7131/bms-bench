@@ -5,6 +5,7 @@ from collections import Counter
 
 import numpy as np
 
+from ..batteries import prefix, view_ids
 from .energy import effective_gap
 from .stats import describe
 
@@ -61,8 +62,8 @@ def data_quality(counts: dict, view, cfg, dropped: int = 0) -> dict:
         out["span_s"] = span
         out["coverage_pct"] = 100.0 * float(d[(d > 0) & (d <= G)].sum()) / span if span > 0 else None
         out["spacing_s"] = describe(d[d > 0])
-    for b in (1, 2):
-        pf = view.col(f"b{b}_polls_fail")
+    for b in view_ids(view):
+        pf = view.col(prefix(b) + "polls_fail")
         pf = pf[np.isfinite(pf)]
         out[f"b{b}_polls_fail_max"] = float(pf.max()) if pf.size else None
         valid = np.asarray(view.cols[f"b{b}_valid"])

@@ -306,7 +306,31 @@ def cycle_summary(soc, discharged_mah: float, reference_mah: float,
             "reversals": pts}
 
 
-# ---- balance between the two batteries ---------------------------------------------------
+# ---- balance between batteries -----------------------------------------------------------
+def spread(series) -> np.ndarray:
+    """Per sample: highest minus lowest value over the series (NaN where fewer than two are finite)."""
+    a = np.vstack([np.asarray(s, dtype=np.float64) for s in series])
+    ok = np.isfinite(a)
+    hi = np.where(ok, a, -np.inf).max(axis=0)
+    lo = np.where(ok, a, np.inf).min(axis=0)
+    return np.where(ok.sum(axis=0) >= 2, hi - lo, np.nan)
+
+
+def balance_n(vs, socs, currents, deadband: float) -> dict:
+    """Balance across any number of batteries: spreads (highest - lowest) of voltage
+    and SOC, combined current, and each battery's share of it ({id: describe})."""
+    tot = np.nansum(np.vstack([np.asarray(i, dtype=np.float64) for i in currents.values()]), axis=0)
+    every = np.all(np.isfinite(np.vstack([np.asarray(i, dtype=np.float64) for i in currents.values()])), axis=0)
+    tot = np.where(every, tot, np.nan)
+    share_ok = np.isfinite(tot) & (np.abs(tot) > 2 * deadband)
+    shares = {}
+    with np.errstate(divide="ignore", invalid="ignore"):
+        for b, i in currents.items():
+            shares[b] = describe(np.where(share_ok, np.asarray(i, dtype=np.float64) / tot, np.nan))
+    return {"dv_mv": describe(spread(vs)), "dsoc_pct": describe(spread(socs)),
+            "share": shares, "combined_ma": describe(tot), "batteries": len(currents)}
+
+
 def balance(v1, v2, soc1, soc2, i1, i2, deadband: float) -> dict:
     v1, v2, soc1, soc2, i1, i2 = (np.asarray(a, dtype=np.float64) for a in (v1, v2, soc1, soc2, i1, i2))
     tot = i1 + i2

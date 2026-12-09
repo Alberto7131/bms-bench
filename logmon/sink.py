@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import blocks, codec
+from .batteries import DEFAULT_IDS, prefix, row_ids
 from .config import Config, get_tz
 from .parsing import BAT_NUM, BAT_STATE, REG_WORDS, safe_name
 
@@ -24,6 +25,16 @@ SCHEMA_VERSION = "5-blocks"               # I2C rows in column-wise blocks (bloc
 PACKED_SCHEMA_VERSION = "4-packed"        # one packed blob per I2C row; kept when resuming such a session
 LEGACY_SCHEMA_VERSION = "3-compact"       # plain zlib JSON blobs; kept when resuming such a session
 ROTATE_RETRY_S = 60.0
+
+
+def _meta_ids(text) -> list[int]:
+    """session_meta 'batteries' ("1,2,3") -> [1, 2, 3]; bad or missing -> []."""
+    out = []
+    for part in str(text or "").split(","):
+        part = part.strip()
+        if part.isdigit() and int(part) > 0:
+            out.append(int(part))
+    return out
 
 
 def recording_operation(fn):
@@ -111,13 +122,14 @@ class RollFile:
         self.closed = True
 
 
-def sample_fields():
+def sample_fields(ids=DEFAULT_IDS):
+    """CSV columns of a sample row for batteries `ids`."""
     f = ["boot_id", "seq", "host_time", "host_monotonic_s", "mcu_log_time_s",
          "log_clock_s", "uptime_ms",
          "utc_valid", "utc_ms", "utc_iso", "local_time", "charger_present",
          "failed_reads"]
-    for i in (1, 2):
-        p = f"b{i}_"
+    for i in ids:
+        p = prefix(i)
         f += [p + k for k in ("available", "valid")]
         f += [p + k for k in BAT_NUM[:5]] + [p + "soc_pct"]
         f += [p + "temp_c_x100", p + "temp_c"] + [p + k for k in BAT_NUM[6:]]
@@ -131,7 +143,7 @@ def sample_fields():
     return out
 
 
-SAMPLE_FIELDS = sample_fields()
+SAMPLE_FIELDS = sample_fields()          # batteries 1 and 2 (the forensic samples.csv header)
 HEALTH_FIELDS = [
     "host_time", "host_monotonic_s", "mcu_log_time_s", "log_clock_s",
     "boot_id", "health_seq", "uptime_ms", "utc_valid", "utc_ms",
@@ -224,6 +236,7 @@ class Sink:
         self.inc = RollFile(d / "incidents.jsonl", "", mb) if self.forensic else None
         self.err = RollFile(d / "parse_errors.jsonl", "", mb) if self.forensic else None
         self.typed: dict[str, RollFile] = {}
+        self.sample_ids: set[int] = set(DEFAULT_IDS)   # battery ids seen in sample rows
         self.mb = mb
         self.closed = False
         self.last_flush = time.monotonic()
@@ -238,6 +251,7 @@ class Sink:
         self.db.execute("PRAGMA wal_autocheckpoint=1000")
         self.db.executescript(DB_SCHEMA)
         existing = dict(self.db.execute("SELECT key, value FROM session_meta"))
+        self.sample_ids |= set(_meta_ids(existing.get("batteries")))
         version = existing.get("schema_version", SCHEMA_VERSION)
         self.packed = version != LEGACY_SCHEMA_VERSION
         self.i2c = None
@@ -322,7 +336,14 @@ class Sink:
 
     @recording_operation
     def sample(self, row, wall=None):
-        if self.s_csv:
+        new = set(row_ids(row)) - self.sample_ids
+        if new:                                  # exporters size the CSV from this list
+            self.sample_ids |= new
+            with self.db_lock:
+                if not self.closed:
+                    self.db.execute("INSERT OR REPLACE INTO session_meta(key, value) VALUES('batteries', ?)",
+                                    (",".join(map(str, sorted(self.sample_ids))),))
+        if self.s_csv:                           # fixed header (batteries 1-2); samples.jsonl has every key
             self.s_csv.write(csv_line([row.get(k) for k in SAMPLE_FIELDS]))
             self.s_jsl.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
         self.record("sample", row, wall)

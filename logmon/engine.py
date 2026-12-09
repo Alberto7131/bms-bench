@@ -17,6 +17,7 @@ import threading
 from collections import Counter, deque
 from datetime import datetime
 
+from .batteries import DEFAULT_IDS, device_number, prefix, row_ids
 from .config import Config, get_tz
 from .fmt import is_num
 from .parsing import (BAT_NUM, BAT_STATE, FATAL_REASONS, REG_WORDS, SLOTS, TOKENS,
@@ -253,7 +254,7 @@ class Engine:
                    "full_capacity_nominal_mah", "full_capacity_reported_mah")
         state = ("charging", "parallel", "heartbeat", "allow_charge", "block_charge",
                  "cross_charge_fault", "charge_fet_forced_off", "raw_valid")
-        for i in (1, 2):
+        for i in (1, 2):                 # the bridge frame carries exactly two batteries (ble.py)
             source, p = packet[f"bat{i}"], f"b{i}_"
             available, valid = source["available"], source["valid"]
             row[p + "available"], row[p + "valid"] = available, valid
@@ -508,8 +509,8 @@ class Engine:
         self._close_key(key)
 
     def _track_ranges(self, row):
-        for i in (1, 2):
-            p = f"b{i}_"
+        for i in row_ids(row):
+            p = prefix(i)
             for kk, src in (("v", "vcell_mv"), ("i", "current_ma"), ("t", "temp_c")):
                 val = row.get(p + src)
                 if not is_num(val):
@@ -539,7 +540,7 @@ class Engine:
                "charger_present": m.get("charger_present"),
                "failed_reads": m.get("failed_reads")}
         invalid = False
-        for i in (1, 2):
+        for i in (1, 2):                 # the UART firmware groups META + BAT1/REG1 + BAT2/REG2 (SLOTS)
             b, rg, p = r[f"BAT{i}"], r[f"REG{i}"], f"b{i}_"
             ok = b.get("available") == 1 and b.get("valid") == 1
             if b.get("available") == 1 and b.get("valid") != 1:
@@ -792,11 +793,11 @@ class Engine:
     # ---- loading a saved run (runs.load_run) ----------------------------
     @staticmethod
     def _i2c_battery_fields(row: dict) -> dict:
-        """Map one MAX17332 row into the existing Battery 1/2 sample schema."""
-        device = str(row.get("device", ""))
-        if not device.startswith("bat") or device[-1:] not in ("1", "2"):
+        """Map one gauge row (device "batN") into the battery-N sample schema."""
+        n = device_number(row.get("device"))
+        if n is None:
             return {}
-        p = f"b{device[-1]}_"
+        p = prefix(n)
         quality = row.get("quality") or []
 
         def current_ma(amps_key: str, microamps_key: str):
@@ -830,14 +831,14 @@ class Engine:
     @staticmethod
     def _i2c_unavailable(device: str, fields: dict) -> dict:
         """A stale battery: same keys, no values, marked unavailable/invalid."""
-        p = f"b{device[-1]}_"
+        p = prefix(device_number(device))
         out = {k: None for k in fields}
         out[p + "available"], out[p + "valid"] = 0, 0
         return out
 
     def ingest_i2c(self, row: dict, wall=None, now: float = 0.0, publish: bool = True,
                    replay_clock: float | None = None):
-        """Expose direct I2C readings through the normal Battery 1/2 UI series.
+        """Expose direct I2C readings (devices bat1..batN) as battery series.
 
         The other battery's last reading is merged only while it is fresh
         (same rule as the UART path); otherwise it is published unavailable,
@@ -850,7 +851,8 @@ class Engine:
                 return
             previous = self._i2c_latest.get(device)
             if previous:
-                for key in (f"b{device[-1]}_rep_cap_mah", f"b{device[-1]}_full_cap_mah"):
+                p = prefix(device_number(device))
+                for key in (p + "rep_cap_mah", p + "full_cap_mah"):
                     if key not in fields and key in previous:
                         fields[key] = previous[key]
             self._i2c_latest[device] = fields
@@ -880,8 +882,8 @@ class Engine:
                             if fresh.get(d) and r.get("charger_present") is not None]
             if charger_rows:
                 sample["charger_present"] = int(any(r["charger_present"] for r in charger_rows))
-            for b in ("bat1", "bat2"):
-                latest = self._i2c_latest.get(b)
+            for b in sorted(self._i2c_latest, key=device_number):
+                latest = self._i2c_latest[b]
                 if latest:
                     sample.update(latest if fresh.get(b) else self._i2c_unavailable(b, latest))
             self._track_ranges(sample)
@@ -907,7 +909,7 @@ class Engine:
                 self._bridge_last_battery_key = (boot, row.get("seq"))
 
     def load_i2c(self, row: dict):
-        """Load a stored direct-I2C row into the normal Battery 1/2 series."""
+        """Load a stored direct-I2C row into the battery series."""
         wall = None
         try:
             wall = datetime.fromisoformat(str(row.get("ts", "")))
@@ -990,7 +992,7 @@ class Engine:
             if c["processing_errors"] or c["host_dropped"]:
                 L.append(f"host       : processing errors {c['processing_errors']}, "
                          f"queue drops {c['host_dropped']}")
-            for i in (1, 2):
+            for i in sorted({b for b, _k in self.rng} | set(DEFAULT_IDS)):
                 parts = []
                 for kk, lab in (("v", "mV"), ("i", "mA"), ("t", "C")):
                     if (i, kk) in self.rng:

@@ -10,6 +10,7 @@ from html import escape
 import numpy as np
 
 from .. import __version__
+from ..batteries import colour, label, prefix, view_ids
 from ..fmt import dur, num, signed, when
 from . import battery as bat
 from .anomalies import find_all
@@ -20,7 +21,6 @@ from .predict import choose_capacity, eta, soh_trend, thermal_eta, voltage_cutof
 from .summary import range_summary
 from .svgchart import line_chart
 
-COLOURS = {1: "#1f6fe0", 2: "#d9480f"}
 
 
 def analyze_battery(view, b: int, cfg, now: float, gap: float) -> dict:
@@ -58,8 +58,8 @@ def science(view, cfg, gap: float, max_points: int = 1500) -> dict:
     out = {}
     t = view.x
     step = max(1, len(t) // max_points)
-    for b in (1, 2):
-        p = f"b{b}_"
+    for b in view_ids(view):
+        p = prefix(b)
         v, i, soc, temp = view.col(p + "v"), view.col(p + "i"), view.col(p + "soc"), view.col(p + "t")
         est = bat.capacity_estimates(t, i, soc, gap)
         cap, _src = choose_capacity(est, cfg.reference_capacity_mah)
@@ -94,13 +94,19 @@ def build_report(engine, cfg, mode: str = "auto", now: float | None = None) -> d
         "crashes": [], "engine_report": engine.report(),
     }
     if len(t):
-        for b in (1, 2):
+        ids = view_ids(view)
+        for b in ids:
             rep["batteries"][b] = analyze_battery(view, b, cfg, now, gap)
-        rep["balance"] = bat.balance(view.col("b1_v"), view.col("b2_v"), view.col("b1_soc"),
-                                     view.col("b2_soc"), view.col("b1_i"), view.col("b2_i"),
-                                     cfg.deadband_ma)
+        if ids == (1, 2):
+            rep["balance"] = bat.balance(view.col("b1_v"), view.col("b2_v"), view.col("b1_soc"),
+                                         view.col("b2_soc"), view.col("b1_i"), view.col("b2_i"),
+                                         cfg.deadband_ma)
+        else:
+            rep["balance"] = bat.balance_n([view.col(prefix(b) + "v") for b in ids],
+                                           [view.col(prefix(b) + "soc") for b in ids],
+                                           {b: view.col(prefix(b) + "i") for b in ids}, cfg.deadband_ma)
         rep["events"] = all_events(view, cfg, gap=gap)[:200]
-        cap = rep["batteries"][1]["capacity"]["used_mah"]
+        cap = rep["batteries"][ids[0]]["capacity"]["used_mah"]
         fnd = find_all(view, cfg, cap)
         rep["findings"] = fnd[:300]
         rep["findings_by_kind"] = dict(Counter(f.kind for f in fnd))
@@ -222,13 +228,13 @@ def render_html(rep: dict, view, cfg, tz) -> str:
     charts = []
     for key, title, zero in (("v", "Voltage mV", False), ("soc", "State of charge %", False),
                              ("i", "Current mA (positive = charging)", True), ("t", "Temperature °C", False)):
-        series = [(f"Battery {b}", COLOURS[b], view.x, view.col(f"b{b}_{key}")) for b in (1, 2)]
+        series = [(label(b), colour(b), view.x, view.col(f"{prefix(b)}{key}")) for b in view_ids(view)]
         charts.append(line_chart(series, title, xf, max_gap_s=rep["gap_limit_s"], offset_at=off,
                                  zero_line=zero))
     rows = []
     for b, a in rep["batteries"].items():
         s = a["summary"] or {}
-        rows.append(f"<tr><td style='color:{COLOURS[b]}'>■ Battery {b}</td><td>{num(s.get('charged_mah'), 1)}</td>"
+        rows.append(f"<tr><td style='color:{colour(b)}'>■ {label(b)}</td><td>{num(s.get('charged_mah'), 1)}</td>"
                     f"<td>{num(s.get('discharged_mah'), 1)}</td><td>{signed(s.get('net_mah'), 1)}</td>"
                     f"<td>{num(s.get('wh_in'), 3)}</td><td>{num(s.get('wh_out'), 3)}</td>"
                     f"<td>{num(s.get('coverage_pct'), 1)} %</td><td>{escape(a['eta_text'] or '—')}</td></tr>")

@@ -297,6 +297,7 @@ def latest_summary(session_dir) -> list[str]:
     the latest battery readings. Reads the database read-only, so it is safe
     while the recorder is writing."""
     from . import blocks
+    from .batteries import prefix, row_ids
     from .runs import decode_payload
     db = Path(session_dir) / "telemetry.sqlite3"
     if not db.is_file():
@@ -321,8 +322,8 @@ def latest_summary(session_dir) -> list[str]:
                               "ORDER BY id DESC LIMIT 1").fetchone()
             if row:
                 r = decode_payload(row[0], True)
-                for b in (1, 2):
-                    p = f"b{b}_"
+                for b in row_ids(r) or (1, 2):
+                    p = prefix(b)
                     if r.get(p + "vcell_mv") is not None:
                         out.append(f"  battery {b}: {_num((r.get(p + 'vcell_mv') or 0) / 1000.0, 3, ' V')}  "
                                    f"{_num(r.get(p + 'current_ma'), 0, ' mA')}  {_num(r.get(p + 'soc_pct'), 1, ' %')}  "

@@ -16,7 +16,8 @@ from pathlib import Path
 from . import blocks
 from .replay import BackgroundJob
 from .runs import _table, decode_payload
-from .sink import FLOW_FIELDS, HEALTH_FIELDS, SAMPLE_FIELDS
+from .batteries import DEFAULT_IDS
+from .sink import FLOW_FIELDS, HEALTH_FIELDS, SAMPLE_FIELDS, _meta_ids, sample_fields
 
 INCIDENT_FIELDS = ["wall_time", "host_monotonic_s", "mcu_log_time_s", "log_clock_s",
                    "boot_id", "type", "severity",
@@ -66,6 +67,15 @@ def count_rows(run_dir, kind: str) -> int:
         return con.execute(f"SELECT COUNT(*) FROM {table} WHERE kind = ?", (KINDS[kind][0],)).fetchone()[0]
 
 
+def _session_ids(con) -> list[int]:
+    """Battery ids a session recorded in session_meta (older sessions: none)."""
+    try:
+        row = con.execute("SELECT value FROM session_meta WHERE key='batteries'").fetchone()
+    except sqlite3.Error:
+        return []
+    return _meta_ids(row[0]) if row else []
+
+
 def cell(v):
     """CSV cell text: empty for null, JSON for nested values."""
     if v is None:
@@ -106,6 +116,9 @@ def export_kind(run_dir, kind: str, out_path, split_rows: int | None = None,
     if not db.is_file():
         raise FileNotFoundError(f"{db} not found: this source has no run database")
     db_kind, fields = KINDS[kind]
+    if kind == "samples":
+        with _ro(db) as con:
+            fields = sample_fields(sorted(set(DEFAULT_IDS) | set(_session_ids(con))))
     out = Path(out_path)
     total = max(count_rows(run_dir, kind), 1)
     files: list[Path] = []
