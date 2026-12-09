@@ -37,11 +37,14 @@ def dur(seconds) -> str:
     if not is_num(seconds):
         return NULL
     s = max(0.0, float(seconds))
-    if s < 60:
-        return f"{s:.0f} s" if s >= 10 or s == int(s) else f"{s:.1f} s"
-    if s < 3600:
-        return f"{s / 60:.0f} min"
+    if round(s, 1) < 10:
+        return f"{s:.0f} s" if s == int(s) else f"{s:.1f} s"
+    total_sec = int(round(s))
+    if total_sec < 60:
+        return f"{total_sec} s"
     total_min = int(round(s / 60))
+    if total_min < 60:
+        return f"{total_min} min"
     h, m = divmod(total_min, 60)
     if h < 48:
         return f"{h} h {m:02d} min"
